@@ -26,7 +26,7 @@ class ScanResult(Base):
     title = Column(String(200), nullable=False)
     description = Column(Text)
     severity = Column(String(20), default="medium")   # critical | high | medium | low
-    status = Column(String(20), default="open")        # open | in_progress | resolved
+    status = Column(String(20), default="open")       # open | in_progress | resolved
     cve_id = Column(String(30), nullable=True)
     affected_component = Column(String(200), nullable=False)
     remediation_notes = Column(Text, nullable=True)
@@ -35,3 +35,16 @@ class ScanResult(Base):
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     owner = relationship("User", back_populates="scans")
+
+
+class SharedScanLink(Base):
+    __tablename__ = "shared_scan_links"
+
+    id = Column(Integer, primary_key=True, index=True)
+    token = Column(String(100), unique=True, nullable=False)
+    scan_id = Column(Integer, ForeignKey("scan_results.id"), nullable=False)
+    password_hash = Column(String(200), nullable=True)
+    expires_at = Column(DateTime, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    scan = relationship("ScanResult")

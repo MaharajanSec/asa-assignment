@@ -20,3 +20,5 @@ env/
 htmlcov/
 node_modules/
 .claude/
+.sonar/
+.sonar/

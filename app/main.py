@@ -1,6 +1,7 @@
 import logging
 import traceback
-from datetime import datetime
+import secrets
+from datetime import datetime, timedelta, timezone
 from typing import List, Optional
 
 import httpx
@@ -24,7 +25,6 @@ app = FastAPI(
     description="Vulnerability tracking and management REST API",
     version="1.0.0",
 )
-
 
 @app.middleware("http")
 async def cors_middleware(request: Request, call_next):
@@ -76,7 +76,6 @@ class UserOut(BaseModel):
     class Config:
         from_attributes = True
 
-
 class ScanCreate(BaseModel):
     title: str
     description: Optional[str] = None
@@ -85,11 +84,28 @@ class ScanCreate(BaseModel):
     affected_component: str
     remediation_notes: Optional[str] = None
 
-
 class ScanUpdate(BaseModel):
     status: Optional[str] = None
     remediation_notes: Optional[str] = None
 
+class ShareRequest(BaseModel):
+    password: Optional[str] = None
+
+
+class ShareResponse(BaseModel):
+    share_url: str
+class SharedScanResponse(BaseModel):
+    id: int
+    title: str
+    description: Optional[str]
+    severity: str
+    status: str
+    cve_id: Optional[str]
+    affected_component: str
+    remediation_notes: Optional[str]
+
+    class Config:
+        from_attributes = True  
 
 class ScanOut(BaseModel):
     id: int
@@ -198,8 +214,73 @@ def create_scan(
         "owner": current_user.username,
     })
     return scan
+@app.post("/scans/{scan_id}/share", response_model=ShareResponse)
+def share_scan(
+    scan_id: int,
+    payload: ShareRequest,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    scan = (
+        db.query(models.ScanResult)
+        .filter(
+            models.ScanResult.id == scan_id,
+            models.ScanResult.owner_id == current_user.id,
+        )
+        .first()
+    )
 
+    if not scan:
+        raise HTTPException(status_code=404, detail="Scan not found")
 
+    token = secrets.token_urlsafe(32)
+
+    password_hash = None
+    if payload.password:
+        password_hash = get_password_hash(payload.password)
+    logger.info("Password received during share creation: %s", payload.password)
+    logger.info("Password hash: %s", password_hash)
+    expires_at = datetime.utcnow() + timedelta(hours=24)
+    shared_link = models.SharedScanLink(
+        token=token,
+        scan_id=scan.id,
+        password_hash=password_hash,
+        expires_at=expires_at,
+    )
+
+    db.add(shared_link)
+    db.commit()
+    db.refresh(shared_link)
+
+    return ShareResponse(
+        share_url=f"http://127.0.0.1:8000/share/{token}"
+    )
+@app.get("/share/{token}", response_model=SharedScanResponse)
+def get_shared_scan(
+    token: str,
+    password: Optional[str] = None,
+    db: Session = Depends(get_db),
+):
+    shared_link = (
+        db.query(models.SharedScanLink)
+        .filter(models.SharedScanLink.token == token)
+        .first()
+    )
+
+    if not shared_link:
+        raise HTTPException(status_code=404, detail="Invalid share link")
+
+    if shared_link.expires_at < datetime.utcnow():
+        raise HTTPException(status_code=410, detail="Share link has expired")
+
+    if shared_link.password_hash:
+        if not password:
+            raise HTTPException(status_code=401, detail="Password required")
+
+        if not verify_password(password, shared_link.password_hash):
+            raise HTTPException(status_code=401, detail="Invalid password")
+
+    return shared_link.scan
 @app.get("/scans/search")
 def search_scans(
     q: str,
@@ -240,11 +321,15 @@ def update_scan(
         raise HTTPException(status_code=404, detail="Scan not found")
     if payload.status is not None:
         if payload.status not in ("open", "in_progress", "resolved"):
-            raise HTTPException(status_code=400, detail="status must be open | in_progress | resolved")
-        scan.status = payload.status
+            raise HTTPException(
+            status_code=400,
+            detail="status must be open | in_progress | resolved"
+        )
+
+    scan.status = payload.status
     if payload.remediation_notes is not None:
         scan.remediation_notes = payload.remediation_notes
-    scan.updated_at = datetime.utcnow()
+        scan.updated_at = datetime.utcnow()
     db.commit()
     db.refresh(scan)
     background_tasks.add_task(_fire_notify, "scan.updated", {
